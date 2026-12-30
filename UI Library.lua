@@ -1,5 +1,5 @@
 --[[
-    LouisHub UI v3.8.1
+    LouisHub UI v3.8.1.11 Floating 3D Lite
     Single-file Roblox UI library.
 
     Quick start:
@@ -69,7 +69,7 @@ local Mouse = LocalPlayer:GetMouse()
 
 local Library = {
     Name = "LouisHub UI",
-    Version = "3.8.1",
+    Version = "3.8.1.11",
     Flags = {},
     Windows = {},
     CurrentThemeName = "Mac Dark",
@@ -183,7 +183,7 @@ local function Tween(object, duration, props, style, direction)
         ActiveTweens[object] = running
     end
     local info = TweenInfo.new(
-        Library.Settings.Animations and (duration or 0.2) or 0.01,
+        Library.Settings.Animations and math.min(duration or 0.16, 0.2) or 0.01,
         style or Enum.EasingStyle.Quint,
         direction or Enum.EasingDirection.Out
     )
@@ -809,10 +809,50 @@ local function AddGlass(object, rotation, strength, animated)
     })
     table.insert(Library._glass, {
         Object = gradient, Parent = object, Strength = strength or 0.9,
-        BaseRotation = rotation or 115, Animated = animated ~= false,
+        BaseRotation = rotation or 115, Animated = animated == true,
         Phase = (#Library._glass % 16) * 0.37,
     })
     return gradient
+end
+
+-- Floating 3D bevel: soft top sheen + darker bottom depth edge.
+-- Purely static (no tweens, no per-frame cost) so it reads premium
+-- and raised without the old flat "lined" look.
+local function AddFloating3D(object, radius, strength)
+    strength = strength or 1
+    local sheen = New("Frame", object, {
+        Name = "FloatingSheen", Size = UDim2.new(1, -2, 0, 16),
+        Position = UDim2.new(0, 1, 0, 1),
+        BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+        BackgroundTransparency = 1 - 0.10 * strength,
+        BorderSizePixel = 0, Active = false, Selectable = false,
+        ZIndex = object.ZIndex,
+    })
+    AddCorner(sheen, radius or 10)
+    New("UIGradient", sheen, {
+        Rotation = 90,
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 0),
+            NumberSequenceKeypoint.new(1, 1),
+        }),
+    })
+    local depth = New("Frame", object, {
+        Name = "FloatingDepth", Size = UDim2.new(1, -6, 0, 4),
+        Position = UDim2.new(0, 3, 1, -5),
+        BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+        BackgroundTransparency = 1 - 0.34 * strength,
+        BorderSizePixel = 0, Active = false, Selectable = false,
+        ZIndex = object.ZIndex,
+    })
+    AddCorner(depth, 99)
+    New("UIGradient", depth, {
+        Rotation = 90,
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1),
+            NumberSequenceKeypoint.new(1, 0),
+        }),
+    })
+    return sheen, depth
 end
 
 local HoverOverlays = setmetatable({}, { __mode = "k" })
@@ -987,7 +1027,19 @@ local AccentPresets = {
 }
 local AccentNames = { "Theme Default", "Cyan", "Violet", "Lime", "Amber", "Pink", "Blue", "Red", "Green", "Orange", "Teal", "White", "Gold", "Custom", "Rainbow" }
 
+local _effectiveThemeCache = { Key = nil, Theme = nil }
 local function EffectiveTheme()
+    -- Cached: this used to allocate a fresh table on every call,
+    -- including twice per frame from RenderStepped loops.
+    local cacheKey = table.concat({
+        tostring(Library.CurrentThemeName), tostring(Themes[Library.CurrentThemeName]),
+        tostring(Library.AccentName),
+        tostring(Library.AccentOverride), tostring(Library.Settings.Material),
+        tostring(Library.Settings.Opacity),
+    }, "|")
+    if _effectiveThemeCache.Key == cacheKey and _effectiveThemeCache.Theme then
+        return _effectiveThemeCache.Theme
+    end
     local base = Themes[Library.CurrentThemeName] or Themes["Mac Dark"]
     local theme = {}
     for key, value in pairs(base) do
@@ -1045,6 +1097,8 @@ local function EffectiveTheme()
             theme[key] = clamp((theme[key] or 0) + extra, 0, 0.62)
         end
     end
+    _effectiveThemeCache.Key = cacheKey
+    _effectiveThemeCache.Theme = theme
     return theme
 end
 
@@ -1137,13 +1191,14 @@ local function RefreshGradientTarget(entry, timeValue)
     if not enabled then
         gradient.Offset = Vector2.new(0, 0)
         gradient.Rotation = entry.BaseRotation or 0
-    elseif style == "Flow" or style == "Shine" or style == "Rainbow" then
+    elseif style == "Rainbow" then
         local cycle = (t * 0.22) % 2
         gradient.Offset = Vector2.new(cycle - 1, 0)
         gradient.Rotation = entry.BaseRotation or 0
-    elseif style == "Wave" then
-        gradient.Offset = Vector2.new(math.sin(t * 1.4) * 0.45, 0)
-        gradient.Rotation = (entry.BaseRotation or 0) + math.sin(t * 0.9) * 28
+    elseif style == "Flow" or style == "Shine" or style == "Wave" then
+        -- Lite: static premium gradient, no continuous motion.
+        gradient.Offset = Vector2.new(-0.18, 0)
+        gradient.Rotation = entry.BaseRotation or 0
     elseif style == "Aurora" then
         gradient.Offset = Vector2.new(math.sin(t * 0.6) * 0.55, math.cos(t * 0.45) * 0.2)
         gradient.Rotation = (entry.BaseRotation or 0) + math.sin(t * 0.35) * 40
@@ -1244,48 +1299,20 @@ function Library:SetAnimationSpeed(percent, silent)
 end
 local gradientClock = 0
 Connect(RunService.RenderStepped, function(delta)
-    gradientClock = gradientClock + (delta or 0.016)
-    if gradientClock < 1 / 20 then return end
-    gradientClock = 0
-    -- Window ditutup semua: gradient/glass tidak kelihatan, jangan refresh.
-    if #Library.Windows > 0 then
-        local anyOpen = false
-        for _, w in ipairs(Library.Windows) do
-            if w.IsOpen then anyOpen = true break end
-        end
-        if not anyOpen then return end
-    end
+    -- Lite performance: Flow/Shine/Wave/Off are fully static, so this
+    -- loop does nothing at all for them. Only Rainbow/Aurora/Pulse/RGB
+    -- still animate, throttled to ~12fps, gradients only (no glass).
     local style = Library.Settings.AnimationStyle or "Flow"
-    if Library.Settings.GradientEnabled == false or style == "Off"
+    local animated = style == "Rainbow" or style == "Aurora" or style == "Pulse"
+        or EffectiveTheme().IsRGB
+    if not animated or Library.Settings.GradientEnabled == false
         or Library.Settings.Animations == false then
-        if not Library._glassReset then
-            Library._glassReset = true
-            for _, entry in ipairs(Library._glass) do
-                if entry.Object and entry.Object.Parent then
-                    entry.Object.Offset = Vector2.new(0, 0)
-                    entry.Object.Rotation = entry.BaseRotation
-                end
-            end
-            RefreshAllGradients()
-        end
         return
     end
-    Library._glassReset = false
+    gradientClock = gradientClock + (delta or 0.016)
+    if gradientClock < 1 / 12 then return end
+    gradientClock = 0
     RefreshAllGradients()
-    local speed = clamp((Library.Settings.AnimationSpeed or 100) / 100, 0.1, 3)
-    local now = os.clock() * speed
-    for index = #Library._glass, 1, -1 do
-        local entry = Library._glass[index]
-        if entry.Object and entry.Object.Parent then
-            if entry.Animated then
-                local t = now + (entry.Phase or 0)
-                entry.Object.Offset = Vector2.new(math.sin(t * 0.55) * 0.38, math.cos(t * 0.4) * 0.12)
-                entry.Object.Rotation = entry.BaseRotation + math.sin(t * 0.32) * 20
-            end
-        else
-            table.remove(Library._glass, index)
-        end
-    end
 end)
 
 
@@ -3437,7 +3464,7 @@ function Library:CreateWindow(options)
     })
     Window._tabContainer = tabContainer
     local tabLayout = New("UIListLayout", tabContainer, {
-        Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder,
+        Padding = UDim.new(0, 7), SortOrder = Enum.SortOrder.LayoutOrder,
         FillDirection = layout == "Top" and Enum.FillDirection.Horizontal or Enum.FillDirection.Vertical,
     })
     tabLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
@@ -3517,10 +3544,10 @@ function Library:CreateWindow(options)
         BorderSizePixel = 0, ZIndex = 104,
     })
     AddCorner(divider, 99)
-    AddAnimatedGradient(divider, 0, true)
-    divider.BackgroundTransparency = 0.55
+    divider.BackgroundTransparency = 1
+    divider.Visible = false
 
-    function Window:ApplyElementFilter()
+    function Window:_ApplyElementFilterNow()
         local tabData = Window.CurrentTab
         if not tabData or not tabData.Tab then return end
         local tab = tabData.Tab
@@ -3578,6 +3605,16 @@ function Library:CreateWindow(options)
             profileLabel.Text = "@" .. LocalPlayer.Name .. "  •  " .. Library._configName
         end
         if tab._QueueLayout then tab:_QueueLayout() end
+    end
+    function Window:ApplyElementFilter()
+        -- Coalesced: building hundreds of elements used to rescan the
+        -- whole tab for every single element. Now it runs once per frame.
+        if Window._filterQueued then return end
+        Window._filterQueued = true
+        task.defer(function()
+            Window._filterQueued = false
+            Window:_ApplyElementFilterNow()
+        end)
     end
     function Window.RefreshLocalized()
         searchBox.PlaceholderText = LocalizeString("Search features...")
@@ -3890,17 +3927,17 @@ function Library:CreateWindow(options)
         floating.Visible = false
         local home = mainFrame:GetAttribute("NovaHomePosition") or mainFrame.Position
         mainFrame.Size = UDim2.new(0, Window.Width, 0, Window.Minimized and 52 or Window.Height)
-        mainFrame.Position = UDim2.new(home.X.Scale, home.X.Offset, home.Y.Scale, home.Y.Offset + 16)
+        mainFrame.Position = UDim2.new(home.X.Scale, home.X.Offset, home.Y.Scale, home.Y.Offset + 8)
         mainFrame.Visible = true
-        mainScale.Scale = 0.97 * (Library.Settings.Scale / 100)
-        Tween(mainFrame, 0.34, { Position = home })
-        Tween(mainScale, 0.34, { Scale = Library.Settings.Scale / 100 })
+        mainScale.Scale = 0.99 * (Library.Settings.Scale / 100)
+        Tween(mainFrame, 0.18, { Position = home })
+        Tween(mainScale, 0.18, { Scale = Library.Settings.Scale / 100 })
         Window:ApplyResponsive()
         if not Window.Minimized and Window.CurrentTab and Window.CurrentTab.Tab
             and Window.CurrentTab.Tab._EnsureServerLoaded then
             Window.CurrentTab.Tab:_EnsureServerLoaded()
         end
-        task.delay(0.35, function()
+        task.delay(0.2, function()
             if Window._openToken == token and Window.IsOpen then
                 mainFrame.Position = home
                 mainFrame:SetAttribute("NovaHomePosition", home)
@@ -3918,12 +3955,12 @@ function Library:CreateWindow(options)
         local home = mainFrame.Position
         mainFrame:SetAttribute("NovaHomePosition", home)
         floating.Visible = true
-        Tween(mainFrame, 0.24, {
-            Position = UDim2.new(home.X.Scale, home.X.Offset, home.Y.Scale, home.Y.Offset + 12),
+        Tween(mainFrame, 0.14, {
+            Position = UDim2.new(home.X.Scale, home.X.Offset, home.Y.Scale, home.Y.Offset + 6),
         }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
-        Tween(mainScale, 0.24, { Scale = 0.97 * (Library.Settings.Scale / 100) },
+        Tween(mainScale, 0.14, { Scale = 0.99 * (Library.Settings.Scale / 100) },
             Enum.EasingStyle.Quad, Enum.EasingDirection.In)
-        task.delay(0.25, function()
+        task.delay(0.16, function()
             if Window._openToken ~= token or Window.IsOpen then return end
             mainFrame.Visible = false
             mainFrame.Position = home
@@ -4027,7 +4064,7 @@ function Library:CreateWindow(options)
 
     function Window:UpdateAllTabsVisual(instant, focusA, focusB)
         local current = EffectiveTheme()
-        local apply = instant and SetInstant or function(object, props) Tween(object, 0.18, props) end
+        local apply = SetInstant
         for _, tabData in ipairs(Window.Tabs) do
           if not focusA or tabData == focusA or tabData == focusB then
             local selected = Window.CurrentTab == tabData
@@ -4050,7 +4087,8 @@ function Library:CreateWindow(options)
             else
                 apply(tabData.Button, {
                     BackgroundColor3 = current.ElementBg,
-                    BackgroundTransparency = 1,
+                    BackgroundTransparency = math.min(0.55,
+                        (current.ElementTransparency or 0) + 0.45),
                 })
                 apply(tabData.Label, { TextColor3 = current.TextSecondary })
                 apply(tabData.Indicator, { BackgroundTransparency = 1 })
@@ -4110,11 +4148,11 @@ function Library:CreateWindow(options)
             CancelTweens(oldTab.Frame)
             oldTab.Frame.ZIndex = 103
             if animate and oldTab.Frame.Visible then
-                Tween(oldTab.Frame, 0.16, {
-                    Position = UDim2.new(0, 8 - direction * 10, 0, 54),
+                Tween(oldTab.Frame, 0.1, {
+                    Position = UDim2.new(0, 8 - direction * 6, 0, 54),
                     GroupTransparency = 1,
                 }, Enum.EasingStyle.Cubic, Enum.EasingDirection.In)
-                task.delay(0.17, function()
+                task.delay(0.11, function()
                     if Window._tabTransitionToken == token
                         and Window.CurrentTab ~= oldTab then
                         oldTab.Frame.Visible = false
@@ -4132,17 +4170,17 @@ function Library:CreateWindow(options)
         CancelTweens(tabData.Frame)
         tabData.Frame.Size = UDim2.new(1, -16, 1, -62)
         tabData.Frame.Position = animate
-            and UDim2.new(0, 8 + direction * 14, 0, 54) or home
+            and UDim2.new(0, 8 + direction * 8, 0, 54) or home
         tabData.Frame.GroupTransparency = animate and 1 or 0
         tabData.Frame.ZIndex = 104
         tabData.Frame.Visible = true
         Window.CurrentTab = tabData
         if animate then
-            Tween(tabData.Frame, 0.24, {
+            Tween(tabData.Frame, 0.16, {
                 Position = home,
                 GroupTransparency = 0,
             }, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out)
-            task.delay(0.26, function()
+            task.delay(0.18, function()
                 if Window._tabTransitionToken == token
                     and Window.CurrentTab == tabData then
                     tabData.Frame.Position = home
@@ -4231,10 +4269,8 @@ function Library:CreateWindow(options)
             Position = UDim2.new(0, labelWidth + 8, 0.5, 1),
             BorderSizePixel = 0, ZIndex = 103,
         })
-        RegisterThemeable(groupLine, {
-            BackgroundColor3 = "ElementStroke",
-            BackgroundTransparency = function() return 0.6 end,
-        })
+        groupLine.BackgroundTransparency = 1
+        groupLine.Visible = false
         local group = {
             Name = groupName, NameID = groupNameID, Window = Window,
             Frame = groupFrame, Label = groupLabel, Divider = groupLine,
@@ -4368,7 +4404,7 @@ function Library:CreateWindow(options)
                 end
             end
             local effective = EffectiveColumns(requested, contentWidth)
-            local gap = EffectiveCompact() and 8 or 12
+            local gap = EffectiveCompact() and 10 or 16
             local heights = {}
             for index = 1, effective do heights[index] = 0 end
             local function ColumnTop(first, last)
@@ -4426,8 +4462,8 @@ function Library:CreateWindow(options)
             end
             if Tab._layoutQueued then return end
             Tab._layoutQueued = true
-            -- defer biar banyak _QueueLayout di tick yang sama jadi satu layout,
-            -- bukan layout sinkron berkali-kali (mis. tracker list update).
+            -- Deferred + coalesced: creating 100 elements now triggers
+            -- one layout pass, not 100 full masonry layouts.
             task.defer(function()
                 repeat
                     Tab:_LayoutSections()
@@ -4494,9 +4530,10 @@ function Library:CreateWindow(options)
             Text = "", AutoButtonColor = false, BorderSizePixel = 0,
             LayoutOrder = layoutOrder, ClipsDescendants = true, ZIndex = 104,
         })
-        AddCorner(tabButton, UI.Radius)
+        AddCorner(tabButton, UI.Radius + 2)
         AddGlass(tabButton, 118, 0.94)
-        local tabStroke = AddStroke(tabButton, 1, 0.72)
+        AddFloating3D(tabButton, UI.Radius + 2, 1)
+        local tabStroke = AddStroke(tabButton, 1, 0.55)
         AddAnimatedGradient(tabStroke, 0, true)
         local indicator = New("Frame", tabButton, {
             Size = UDim2.new(0, 3, 0, 18), Position = UDim2.new(0, 0, 0.5, 0),
@@ -4510,8 +4547,9 @@ function Library:CreateWindow(options)
             Position = UDim2.new(0, 7, 0.5, -12),
             BorderSizePixel = 0, ZIndex = 105,
         })
-        AddCorner(iconBg, 7)
+        AddCorner(iconBg, 8)
         AddGlass(iconBg, 118, 0.94)
+        AddFloating3D(iconBg, 8, 0.8)
         RegisterThemeable(iconBg, { BackgroundColor3 = "ElementBg", BackgroundTransparency = "ElementTransparency" })
         local iconImage = New("ImageLabel", iconBg, {
             Name = "TabIcon", Size = UDim2.new(0, 16, 0, 16),
@@ -4530,13 +4568,9 @@ function Library:CreateWindow(options)
             BorderSizePixel = 0, ZIndex = 105,
         })
         AddCorner(tabDivider, 99)
-        RegisterThemeable(tabDivider, {
-            BackgroundColor3 = "ElementStroke",
-            BackgroundTransparency = function() return 0.68 end,
-        })
+        tabDivider.BackgroundTransparency = 1
+        tabDivider.Visible = false
         local tabScale = AddScale(tabButton)
-        AddHover(tabButton, tabScale, 1.025)
-        AddPress(tabButton, tabScale)
 
         local tabData = {
             Name = Tab.Name, NameID = Tab.NameID, Button = tabButton, Label = tabLabel,
@@ -4602,11 +4636,11 @@ function Library:CreateWindow(options)
             element:SetAttribute("NovaActive", false)
             element:SetAttribute("NovaNormalHeight", normalHeight)
             element:SetAttribute("NovaWidthOffset", widthOffset)
-            AddCorner(element, UI.Radius)
+            AddCorner(element, UI.Radius + 1)
             AddGlass(element, 118, 0.94)
             RegisterThemeable(element, { BackgroundColor3 = "ElementBg", BackgroundTransparency = "ElementTransparency" })
-            local stroke = AddStroke(element, 1, 0.72)
-            AddAnimatedGradient(stroke, 0, true)
+            local stroke = AddStroke(element, 1, 0.6)
+            RegisterThemeable(stroke, { Color = "ElementStroke" })
             local item = {
                 Instance = element,
                 SearchText = string.lower(tostring(searchText or "")),
@@ -4719,10 +4753,11 @@ function Library:CreateWindow(options)
                 ClipsDescendants = true,
                 BorderSizePixel = 0, ZIndex = 103,
             })
-            AddCorner(card, UI.RadiusLarge)
+            AddCorner(card, UI.RadiusLarge + 3)
             AddGlass(card, 124, 0.95)
+            AddFloating3D(card, UI.RadiusLarge + 3, 1.15)
             RegisterThemeable(card, { BackgroundColor3 = "HeaderBg", BackgroundTransparency = "HeaderTransparency" })
-            local cardStroke = AddStroke(card, 1, 0.62)
+            local cardStroke = AddStroke(card, 1, 0.45)
             AddAnimatedGradient(cardStroke, 0, true)
             section.Card = card
             section.Instance = card
@@ -4734,7 +4769,7 @@ function Library:CreateWindow(options)
             })
             section.Header = header
             local accentBar = New("Frame", header, {
-                Size = UDim2.new(0, 3, 0, 14), Position = UDim2.new(0, 12, 0.5, -7),
+                Size = UDim2.new(0, 4, 0, 18), Position = UDim2.new(0, 11, 0.5, -9),
                 BorderSizePixel = 0, ZIndex = 105,
             })
             AddCorner(accentBar, 99)
@@ -4753,8 +4788,9 @@ function Library:CreateWindow(options)
                 Size = UDim2.new(0, 26, 0, 18), Position = UDim2.new(1, -66, 0.5, -9),
                 BorderSizePixel = 0, ZIndex = 105,
             })
-            AddCorner(countPill, UI.RadiusSmall)
+            AddCorner(countPill, UI.RadiusSmall + 2)
             AddGlass(countPill, 112, 0.92)
+            AddFloating3D(countPill, UI.RadiusSmall + 2, 0.7)
             RegisterThemeable(countPill, { BackgroundColor3 = "ElementBg", BackgroundTransparency = "ElementTransparency" })
             local countLabel = ElementLabel(countPill, "0",
                 UDim2.new(1, 0, 1, 0), UDim2.new(0, 0, 0, 0), "Bold", 9, "TextSecondary")
@@ -4808,14 +4844,14 @@ function Library:CreateWindow(options)
 
             local function AnimateCollapse()
                 section._animating = true
-                Tab:_QueueLayout(0.45)
-                Tween(chevron, 0.28, { Rotation = section.Collapsed and -90 or 0 })
+                Tab:_QueueLayout(0.26)
+                Tween(chevron, 0.16, { Rotation = section.Collapsed and -90 or 0 })
                 if section.Collapsed then
                     local startHeight = body.AbsoluteSize.Y
                     body.AutomaticSize = Enum.AutomaticSize.None
                     body.Size = UDim2.new(1, 0, 0, startHeight)
-                    Tween(body, 0.3, { Size = UDim2.new(1, 0, 0, 0) })
-                    task.delay(0.31, function()
+                    Tween(body, 0.18, { Size = UDim2.new(1, 0, 0, 0) })
+                    task.delay(0.2, function()
                         section._animating = false
                         if section.Collapsed then
                             body.Visible = false
@@ -4827,8 +4863,8 @@ function Library:CreateWindow(options)
                     local target = math.max(Tab:_BodyHeight(section), bodyLayout.AbsoluteContentSize.Y)
                     body.AutomaticSize = Enum.AutomaticSize.None
                     body.Size = UDim2.new(1, 0, 0, 0)
-                    Tween(body, 0.32, { Size = UDim2.new(1, 0, 0, target) })
-                    task.delay(0.33, function()
+                    Tween(body, 0.2, { Size = UDim2.new(1, 0, 0, target) })
+                    task.delay(0.22, function()
                         section._animating = false
                         body.AutomaticSize = Enum.AutomaticSize.None
                         Window:ApplyElementFilter()

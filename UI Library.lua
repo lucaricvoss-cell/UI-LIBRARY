@@ -1245,8 +1245,16 @@ end
 local gradientClock = 0
 Connect(RunService.RenderStepped, function(delta)
     gradientClock = gradientClock + (delta or 0.016)
-    if gradientClock < 1 / 30 then return end
+    if gradientClock < 1 / 20 then return end
     gradientClock = 0
+    -- Window ditutup semua: gradient/glass tidak kelihatan, jangan refresh.
+    if #Library.Windows > 0 then
+        local anyOpen = false
+        for _, w in ipairs(Library.Windows) do
+            if w.IsOpen then anyOpen = true break end
+        end
+        if not anyOpen then return end
+    end
     local style = Library.Settings.AnimationStyle or "Flow"
     if Library.Settings.GradientEnabled == false or style == "Off"
         or Library.Settings.Animations == false then
@@ -4418,7 +4426,9 @@ function Library:CreateWindow(options)
             end
             if Tab._layoutQueued then return end
             Tab._layoutQueued = true
-            task.spawn(function()
+            -- defer biar banyak _QueueLayout di tick yang sama jadi satu layout,
+            -- bukan layout sinkron berkali-kali (mis. tracker list update).
+            task.defer(function()
                 repeat
                     Tab:_LayoutSections()
                     if os.clock() >= (Tab._layoutUntil or 0) then break end

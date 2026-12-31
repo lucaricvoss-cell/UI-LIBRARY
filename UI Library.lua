@@ -1,5 +1,5 @@
 --[[
-    LouisHub UI v3.8.1.11 Floating 3D Lite
+    LouisHub UI v3.8.1.12 Floating 3D Lite
     Single-file Roblox UI library.
 
     Quick start:
@@ -48,6 +48,14 @@
         -- suffix: NameID, TitleID, TextID, ContentID, DescriptionID,
         -- PlaceholderID, CaptionID, and TooltipID. Search matches both.
 
+        -- Floating action button (drag anywhere, lock badge on its
+        -- top-right corner, position + lock saved with Flag):
+        local ShootButton = Library:CreateFloatingButton({
+            Name = "Shoot", NameID = "Tembak", Icon = "target",
+            Toggle = true, Flag = "ShootButton",
+            Callback = function(active) print("Shoot", active) end,
+        })
+
         -- Optional direct access; manual Create...Tab calls are idempotent.
         local SettingsTab = Window.BuiltInTabs.Settings
 
@@ -69,7 +77,7 @@ local Mouse = LocalPlayer:GetMouse()
 
 local Library = {
     Name = "LouisHub UI",
-    Version = "3.8.1.11",
+    Version = "3.8.1.12",
     Flags = {},
     Windows = {},
     CurrentThemeName = "Mac Dark",
@@ -101,6 +109,7 @@ local Library = {
         NotificationPosition = "BottomRight",
         Watermark = false,
         KeybindList = false,
+        LockFloatingButtons = false,
         BackgroundImage = "",
         BackgroundTransparency = 82,
     },
@@ -111,6 +120,7 @@ local Library = {
     _glass = {},
     _fonts = {},
     _keybinds = {},
+    _floatingButtons = {},
     _localized = {},
     _localizedRefreshers = {},
     _gradientTargets = {},
@@ -289,7 +299,7 @@ function Library:GetIcon(name) return ResolveIcon(name) end
 -- ============================================================
 local Translations = {
     ["Settings"] = "Pengaturan", ["Appearance"] = "Tampilan",
-    ["Overlay"] = "Overlay", ["Config Manager"] = "Manajer Config",
+    ["Overlay"] = "Overlay", ["Lock Floating Buttons"] = "Kunci Tombol Melayang", ["Config Manager"] = "Manajer Config",
     ["About"] = "Tentang", ["Home"] = "Beranda",
     ["Main"] = "Utama", ["Player"] = "Pemain",
     ["Combat"] = "Tempur", ["Visuals"] = "Visual",
@@ -2799,6 +2809,418 @@ Connect(RunService.RenderStepped, function(dt)
     end
 end)
 
+
+-- ============================================================
+-- Floating action buttons
+-- Draggable round/square buttons that live outside the window,
+-- for action games (MM2 shoot/throw, ability buttons, ...).
+-- The lock lives ON the button: a small padlock badge on its
+-- top-right corner. Tap the badge to lock/unlock, drag the
+-- button itself to move it, tap the button to fire Callback.
+-- Settings > Overlay also has a global "Lock Floating Buttons".
+-- ============================================================
+local FloatingHintShown = false
+
+function Library:SetFloatingButtonsLocked(state, silent)
+    Library.Settings.LockFloatingButtons = state == true
+    for _, controller in ipairs(Library._floatingButtons) do
+        if controller._RefreshLock then
+            controller:_RefreshLock()
+        end
+    end
+    if not silent then
+        Library:SaveSettings()
+    end
+    return Library.Settings.LockFloatingButtons
+end
+
+function Library:CreateFloatingButton(options)
+    options = type(options) == "table" and options or {}
+    local nameEnglish, nameIndonesian = LocalizedOption(
+        options, { "Name", "Text", "Title" }, "Button", "Tombol")
+    local size = clamp(tonumber(options.Size) or 64, 44, 120)
+    local width = clamp(tonumber(options.Width) or size, 40, 180)
+    local height = clamp(tonumber(options.Height) or size, 40, 180)
+    local index = #Library._floatingButtons
+    local theme = EffectiveTheme()
+    local zIndex = tonumber(options.ZIndex) or 850
+    local defaultPosition = options.Position
+        or UDim2.new(1, -width - 20, 0.5, -height / 2 + index * (height + 14))
+    local customColor = options.Color
+
+    local root = New("Frame", GetMainGui(), {
+        Name = "LouisHubFloatingButton_" .. nameEnglish,
+        Size = UDim2.new(0, width, 0, height),
+        Position = defaultPosition,
+        AnchorPoint = options.AnchorPoint or Vector2.new(0, 0),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        Visible = options.Visible ~= false,
+        ZIndex = zIndex,
+    })
+    local main = New("TextButton", root, {
+        Name = "Button",
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundColor3 = customColor or theme.HeaderBg,
+        BackgroundTransparency = theme.HeaderTransparency,
+        BorderSizePixel = 0,
+        Text = "",
+        AutoButtonColor = false,
+        ClipsDescendants = true,
+        ZIndex = zIndex,
+    })
+    AddCorner(main, tonumber(options.CornerRadius) or 18)
+    AddGlass(main, 120, 0.9)
+    AddFloating3D(main, 18, 1)
+    RegisterThemeable(main, {
+        BackgroundColor3 = function(current)
+            return customColor or current.HeaderBg
+        end,
+        BackgroundTransparency = "HeaderTransparency",
+    })
+    local stroke = AddStroke(main, 1.4, 0.25)
+    AddAnimatedGradient(stroke, 0, true)
+    local mainScale = AddScale(main)
+    AddHover(main, mainScale, 1.05)
+    AddPress(main, mainScale)
+
+    local showLabel = options.ShowLabel ~= false and nameEnglish ~= ""
+    local iconLabel = nil
+    if options.Icon ~= nil and tostring(options.Icon) ~= "" then
+        iconLabel = New("ImageLabel", main, {
+            Name = "Icon",
+            Size = UDim2.new(0, 30, 0, 30),
+            Position = showLabel and UDim2.new(0.5, -15, 0, 7)
+                or UDim2.new(0.5, -15, 0.5, -15),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            Image = ResolveIcon(options.Icon, nameEnglish),
+            ZIndex = zIndex + 1,
+        })
+        RegisterThemeable(iconLabel, { ImageColor3 = "TextPrimary" })
+    end
+    local label = New("TextLabel", main, {
+        Name = "Label",
+        Size = iconLabel and UDim2.new(1, -8, 0, 16) or UDim2.new(1, -10, 1, -10),
+        Position = iconLabel and UDim2.new(0, 4, 1, -20) or UDim2.new(0, 5, 0, 5),
+        BackgroundTransparency = 1,
+        Text = LocalizeString(nameEnglish, nameIndonesian),
+        TextSize = tonumber(options.TextSize) or 10,
+        TextWrapped = true,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        Visible = showLabel,
+        ZIndex = zIndex + 1,
+    })
+    RegisterFont(label, "Bold")
+    RegisterThemeable(label, { TextColor3 = "TextPrimary" })
+    local labelEntry = RegisterLocalized(label, "Text", nameEnglish, nameIndonesian)
+
+    local activeDot = New("Frame", main, {
+        Name = "ActiveDot",
+        Size = UDim2.new(0, 10, 0, 10),
+        Position = UDim2.new(0, 7, 0, 7),
+        BorderSizePixel = 0,
+        Visible = false,
+        ZIndex = zIndex + 2,
+    })
+    AddCorner(activeDot, 99, true)
+    RegisterThemeable(activeDot, { BackgroundColor3 = "Accent" })
+
+    -- The lock badge: always on the button's top-right corner so
+    -- players never have to hunt for it in a menu.
+    local badge = New("TextButton", root, {
+        Name = "LockBadge",
+        Size = UDim2.new(0, 26, 0, 26),
+        AnchorPoint = Vector2.new(1, 0),
+        Position = UDim2.new(1, 7, 0, -7),
+        BackgroundColor3 = theme.ElementBg,
+        BackgroundTransparency = 0.35,
+        BorderSizePixel = 0,
+        Text = "🔓",
+        TextSize = 12,
+        AutoButtonColor = false,
+        Visible = options.LockVisible ~= false,
+        ZIndex = zIndex + 3,
+    })
+    AddCorner(badge, 99, true)
+    AddStroke(badge, 1, 0.3)
+    RegisterThemeable(badge, { BackgroundColor3 = "ElementBg" })
+    local badgeScale = AddScale(badge)
+    AddHover(badge, badgeScale, 1.1)
+    AddPress(badge, badgeScale)
+
+    local controller = {
+        Instance = root,
+        Button = main,
+        LockButton = badge,
+        Name = nameEnglish,
+        NameID = nameIndonesian,
+        Flag = options.Flag,
+        Toggle = options.Toggle == true,
+        Active = options.Default == true,
+        Locked = options.Locked == true,
+        _changed = {},
+        _defaultPosition = defaultPosition,
+    }
+
+    function controller:IsLocked()
+        return controller.Locked
+            or Library.Settings.LockFloatingButtons == true
+    end
+
+    function controller:_RefreshLock()
+        local locked = controller:IsLocked()
+        root:SetAttribute("DragLocked", locked)
+        badge.Text = locked and "🔒" or "🔓"
+        badge.BackgroundTransparency = locked and 0.05 or 0.35
+        badge.TextTransparency = locked and 0 or 0.25
+        stroke.Transparency = locked and 0.08 or 0.25
+    end
+
+    function controller:_RefreshActive()
+        activeDot.Visible = controller.Toggle and controller.Active
+    end
+
+    local function QueueSave()
+        if controller.Flag then
+            Library:_QueueSave()
+        end
+    end
+
+    function controller:SetLocked(state, silent)
+        controller.Locked = state == true
+        controller:_RefreshLock()
+        SafeCallback(options.OnLockChanged, controller.Locked)
+        if not silent and options.LockNotify ~= false then
+            Library:Notify({
+                Title = nameEnglish, TitleID = nameIndonesian,
+                Content = controller.Locked
+                    and "Button locked. Tap the padlock badge to unlock."
+                    or "Button unlocked. Drag it anywhere, tap the padlock badge to lock.",
+                ContentID = controller.Locked
+                    and "Tombol dikunci. Tap badge gembok untuk membuka."
+                    or "Kunci dibuka. Geser tombolnya ke mana saja, tap badge gembok untuk mengunci.",
+                Type = "Info",
+                Duration = 2.5,
+            })
+        end
+        QueueSave()
+        return controller
+    end
+
+    function controller:SetActive(state, ignoreCallback)
+        controller.Active = state == true
+        controller:_RefreshActive()
+        if not ignoreCallback then
+            SafeCallback(options.Callback, controller.Active)
+            for _, callback in ipairs(controller._changed) do
+                SafeCallback(callback, controller.Active)
+            end
+        end
+        QueueSave()
+        return controller
+    end
+
+    function controller:OnChanged(callback)
+        if type(callback) == "function" then
+            table.insert(controller._changed, callback)
+        end
+        return controller
+    end
+
+    function controller:GetValue()
+        local value = {
+            Active = controller.Active,
+            Locked = controller.Locked,
+        }
+        if options.SavePosition ~= false then
+            value.X = root.Position.X.Offset
+            value.Y = root.Position.Y.Offset
+            value.XScale = root.Position.X.Scale
+            value.YScale = root.Position.Y.Scale
+        end
+        return value
+    end
+    controller.Get = controller.GetValue
+
+    function controller:Set(value, ignoreSave, ignoreCallback)
+        if type(value) == "boolean" then
+            controller:SetActive(value, ignoreCallback)
+        elseif type(value) == "table" then
+            if value.X ~= nil or value.Y ~= nil then
+                root.Position = UDim2.new(
+                    tonumber(value.XScale) or 0,
+                    tonumber(value.X) or root.Position.X.Offset,
+                    tonumber(value.YScale) or 0,
+                    tonumber(value.Y) or root.Position.Y.Offset)
+            end
+            if value.Locked ~= nil then
+                controller.Locked = value.Locked == true
+                controller:_RefreshLock()
+            end
+            if value.Active ~= nil then
+                controller:SetActive(value.Active == true, ignoreCallback)
+            end
+        end
+        if not ignoreSave then
+            QueueSave()
+        end
+        return controller
+    end
+
+    function controller:SetVisible(state)
+        root.Visible = state == true
+        return controller
+    end
+
+    function controller:SetText(text, textID)
+        controller.Name, controller.NameID = LocalizedPair(text, textID)
+        nameEnglish, nameIndonesian = controller.Name, controller.NameID
+        label.Visible = options.ShowLabel ~= false and nameEnglish ~= ""
+        labelEntry = SetLocalizedEntry(labelEntry, label, "Text",
+            nameEnglish, nameIndonesian)
+        return controller
+    end
+    controller.SetName = controller.SetText
+
+    function controller:SetIcon(icon)
+        if icon == nil or tostring(icon) == "" then
+            if iconLabel then iconLabel.Visible = false end
+            return controller
+        end
+        if not iconLabel then
+            iconLabel = New("ImageLabel", main, {
+                Name = "Icon",
+                Size = UDim2.new(0, 30, 0, 30),
+                BackgroundTransparency = 1,
+                BorderSizePixel = 0,
+                ZIndex = zIndex + 1,
+            })
+            RegisterThemeable(iconLabel, { ImageColor3 = "TextPrimary" })
+        end
+        iconLabel.Image = ResolveIcon(icon, nameEnglish)
+        iconLabel.Position = label.Visible and UDim2.new(0.5, -15, 0, 7)
+            or UDim2.new(0.5, -15, 0.5, -15)
+        iconLabel.Visible = true
+        return controller
+    end
+
+    function controller:SetColor(color)
+        customColor = color
+        if color then
+            main.BackgroundColor3 = color
+        end
+        return controller
+    end
+
+    function controller:SetPosition(position)
+        if typeof(position) == "UDim2" then
+            root.Position = position
+            QueueSave()
+        end
+        return controller
+    end
+
+    function controller:GetPosition()
+        return root.Position
+    end
+
+    function controller:ResetPosition()
+        root.Position = controller._defaultPosition
+        QueueSave()
+        return controller
+    end
+
+    function controller:Destroy()
+        for index2, other in ipairs(Library._floatingButtons) do
+            if other == controller then
+                table.remove(Library._floatingButtons, index2)
+                break
+            end
+        end
+        if controller.Flag and Library.Flags[controller.Flag] == controller then
+            Library.Flags[controller.Flag] = nil
+        end
+        root:Destroy()
+    end
+
+    badge.MouseButton1Click:Connect(function()
+        if Library.Settings.LockFloatingButtons then
+            Library:Notify({
+                Title = nameEnglish, TitleID = nameIndonesian,
+                Content = "All floating buttons are locked from Settings > Overlay.",
+                ContentID = "Semua tombol melayang dikunci dari Pengaturan > Overlay.",
+                Type = "Info",
+                Duration = 2.5,
+            })
+            return
+        end
+        controller:SetLocked(not controller.Locked)
+    end)
+
+    main.MouseButton1Click:Connect(function()
+        if root:GetAttribute("DragMoved") then
+            root:SetAttribute("DragMoved", false)
+            return
+        end
+        if controller.Toggle then
+            controller:SetActive(not controller.Active)
+        else
+            SafeCallback(options.Callback, true)
+            for _, callback in ipairs(controller._changed) do
+                SafeCallback(callback, true)
+            end
+        end
+    end)
+
+    EnableDrag(main, root, function()
+        QueueSave()
+        SafeCallback(options.OnDragEnd, root.Position)
+    end)
+
+    controller:_RefreshLock()
+    controller:_RefreshActive()
+    table.insert(Library._floatingButtons, controller)
+
+    if options.Flag then
+        Library.Flags[options.Flag] = controller
+        controller._defaultValue = controller:GetValue()
+        local pending = Library._pendingConfig
+            and Library._pendingConfig[options.Flag]
+        if pending ~= nil and not tostring(options.Flag):find("^__") then
+            Library._pendingConfig[options.Flag] = nil
+            task.delay(0.15, function()
+                if Library.Flags[options.Flag] == controller then
+                    pcall(function()
+                        controller:Set(DeserializeValue(pending), true, false)
+                    end)
+                end
+            end)
+        end
+    end
+
+    if options.Hint ~= false and not FloatingHintShown then
+        FloatingHintShown = true
+        task.delay(0.6, function()
+            if root.Parent then
+                Library:Notify({
+                    Title = "Floating Button", TitleID = "Tombol Melayang",
+                    Content = "Drag the button to move it. Tap the padlock badge on its corner to lock it in place.",
+                    ContentID = "Geser tombol untuk memindahkannya. Tap badge gembok di pojoknya untuk mengunci posisinya.",
+                    Type = "Info",
+                    Duration = 4,
+                })
+            end
+        end)
+    end
+
+    return controller
+end
+
+function Library:CreateActionButton(options)
+    return Library:CreateFloatingButton(options)
+end
+
 Connect(UserInputService.InputBegan, function(input, gameProcessed)
     if gameProcessed or UserInputService:GetFocusedTextBox() then
         return
@@ -2860,6 +3282,7 @@ function Library:Destroy()
     Library.Windows = {}
     Library.Flags = {}
     Library._keybinds = {}
+    Library._floatingButtons = {}
 end
 
 -- ============================================================
@@ -6461,18 +6884,18 @@ local function CreateInput(Tab, ...)
         return text
     end
     controller = MakeController(Tab, item, options, function()
-        return options.Numeric and (tonumber(value) or 0) or value
+        return options.Numeric and (value ~= "" and tonumber(value) or "") or value
     end, function(newValue, ignoreSave, ignoreCallback)
         value = Sanitize(newValue)
         input.Text = options.Password and string.rep("•", #value) or value
         frame:SetAttribute("NovaActive", value ~= "")
-        controller.CurrentValue = options.Numeric and (tonumber(value) or 0) or value
+        controller.CurrentValue = options.Numeric and (value ~= "" and tonumber(value) or "") or value
         controller.Value = controller.CurrentValue
         if not ignoreSave and options.Flag and not tostring(options.Flag):find("^__") then Library:_QueueSave() end
         if not ignoreCallback then controller:_FireChanged(controller.CurrentValue) end
         return controller.CurrentValue
     end)
-    controller.CurrentValue = options.Numeric and (tonumber(value) or 0) or value
+    controller.CurrentValue = options.Numeric and (value ~= "" and tonumber(value) or "") or value
     frame:SetAttribute("NovaActive", value ~= "")
     input.Focused:Connect(function()
         if options.Password then input.Text = value end
@@ -6494,7 +6917,7 @@ local function CreateInput(Tab, ...)
         input:GetPropertyChangedSignal("Text"):Connect(function()
             if input:IsFocused() and not item.Disabled then
                 value = Sanitize(input.Text)
-                controller.CurrentValue = options.Numeric and (tonumber(value) or 0) or value
+                controller.CurrentValue = options.Numeric and (value ~= "" and tonumber(value) or "") or value
                 controller:_FireChanged(controller.CurrentValue)
             end
         end)
@@ -7343,6 +7766,16 @@ CreateSettingsTab = function(Window, options)
             end
             Library.Settings.KeybindList = value
             Library:SaveSettings()
+        end,
+    })
+    overlay:CreateToggle({
+        Name = "Lock Floating Buttons",
+        Description = "Lock every floating action button in place",
+        DescriptionID = "Kunci semua tombol aksi melayang di posisinya",
+        Default = Library.Settings.LockFloatingButtons,
+        Flag = "__lockFloatingButtons",
+        Callback = function(value)
+            Library:SetFloatingButtonsLocked(value)
         end,
     })
     overlay:CreateDropdown({
@@ -10095,6 +10528,10 @@ function Library._AttachWindowMethods(Window)
     Window.HideExampleTabs = function(self)
         return SetExampleTabsVisible(self, false)
     end
+    Window.CreateFloatingButton = function(self, buttonOptions)
+        return Library:CreateFloatingButton(buttonOptions)
+    end
+    Window.CreateActionButton = Window.CreateFloatingButton
     Window.CreateServerTab = CreateServerTab
     Window.AddServerTab = CreateServerTab
     Window.CreateDashboardTab = CreateDashboardTab
@@ -10202,6 +10639,19 @@ function Library:Demo()
     character:CreateToggle({ Name = "Infinite Jump", Default = false, Flag = "DemoInfJump" })
     character:CreatePlayerDropdown({ Name = "Spectate Player" })
     character:CreateTeamDropdown({ Name = "Team" })
+
+    Library:CreateFloatingButton({
+        Name = "Shoot", NameID = "Tembak", Icon = "target",
+        Toggle = true, Flag = "DemoShootButton",
+        Callback = function(active)
+            Library:Notify({
+                Title = "Shoot", TitleID = "Tembak",
+                Content = active and "Shoot button ON" or "Shoot button OFF",
+                ContentID = active and "Tombol tembak AKTIF" or "Tombol tembak MATI",
+                Type = "Info", Duration = 2,
+            })
+        end,
+    })
 
     Library:Notify({
         Title = "LouisHub UI Loaded",
